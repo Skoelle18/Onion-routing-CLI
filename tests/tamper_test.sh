@@ -8,6 +8,11 @@ WORK="${2:?usage: tamper_test.sh <onion-binary> <workdir>}"
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
 
+# A previous run may have created root-owned files (for example if the
+# installer was run with sudo). Fall back to a private temp directory.
+if [[ -e "$WORK" && ! -w "$WORK" ]]; then
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/onion-tamper.XXXXXX")"
+fi
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
@@ -19,6 +24,7 @@ cleanup() {
         done
         wait 2>/dev/null || true
     fi
+    rm -rf "$WORK"
 }
 trap cleanup EXIT
 

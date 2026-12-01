@@ -21,6 +21,14 @@ chmod +x install/install-linux.sh
 ./install/install-linux.sh
 ```
 
+The script also works if you copy it to the project root and run
+`./install-linux.sh`; it searches upward for the directory containing
+`CMakeLists.txt`.
+
+Run it as your normal user, not with `sudo`. The script uses `sudo` only for
+package installation. Running it as root creates root-owned build files and a
+root-owned Vagrant VM that your normal user cannot manage.
+
 The script:
 
 1. Detects the package manager from `/etc/os-release`.
@@ -54,17 +62,21 @@ install\install-windows.cmd
 
 The wrapper launches PowerShell with the installer. The installer checks first:
 
-- **Git** 2.0+ via `git --version`.
-- **CMake** 3.16+ via `cmake --version`.
-- **Visual Studio 2022 Build Tools** 17.0+ with the C++ workload via
-  `vswhere.exe`.
+- **Git** 2.0+ via `git --version`; common install paths are checked even if
+  the current PowerShell session has a stale `PATH`.
+- **CMake** 3.16+ via `cmake --version`, or **4.2+** when Visual Studio 2026 is
+  selected (`Visual Studio 18 2026` generator).
+- **Visual Studio 2022 or 2026** with C++ tools via `vswhere.exe`. It accepts
+  VS 2022 Build Tools (`VCTools`), full VS with `NativeDesktop`, or installs
+  exposing `Microsoft.VisualStudio.Component.VC.Tools.x86.x64`.
 - **vcpkg**: bootstraps only if `vcpkg.exe` does not exist.
 - **vcpkg ports**: runs `vcpkg list` and installs only missing
   `openssl:x64-windows` / `gtest:x64-windows` ports.
 - Optional **Tailscale**, **VirtualBox** (6.1+), and **Vagrant** (2.2+).
 
-It then configures with the Visual Studio 17 2022 generator, builds, runs tests
-in `Release`, and produces:
+It then configures with the matching generator (`Visual Studio 17 2022` for VS
+17, or `Visual Studio 18 2026` for VS 18), builds, runs tests in `Release`, and
+produces:
 
 ```text
 build\Release\onion.exe
@@ -99,11 +111,15 @@ public keys into `relays.conf`, and start `onion listen` yourself.
 | Symptom | Fix |
 | --- | --- |
 | `winget` not found | Install App Installer from the Microsoft Store. |
-| Visual Studio generator error | Install VS 2022 Build Tools with “Desktop development with C++”. |
+| Visual Studio generator error | Install VS 2022 or VS 2026 with “Desktop development with C++”. VS 18 requires CMake 4.2+. If Git/CMake appear missing right after install, open a fresh Administrator PowerShell because `winget` PATH changes do not affect the current session. |
 | OpenSSL not found in CMake | Run `%USERPROFILE%\vcpkg\vcpkg.exe install openssl:x64-windows gtest:x64-windows`. |
 | `vboxdrv` not loading on Linux | Reboot, load `vboxdrv`, or sign VirtualBox kernel modules for Secure Boot. |
+| Vagrant says the VM was created by UID 0 | Do not run `vagrant` or the installer with `sudo`. Remove the root-owned VM once with `sudo vagrant destroy -f`, then rerun as your normal user. |
 | Tailscale IP missing | Run `tailscale up` on Linux or sign in via the system tray on Windows, then `tailscale ip -4` / `tailscale.exe ip -4`. |
+| Tailscale says `invalid key` | The key was revoked, expired, already used if one-use, or generated in another tailnet. Generate a fresh key and rerun provisioning. |
 | `vagrant up` fails | Run `vagrant up --debug`; check auth key, VirtualBox, and internet access. |
+| `relay public key not found` | The VM was up but had not finished provisioning. The installer re-runs `vagrant provision` automatically; if it persists, run it manually with the same `TS_AUTHKEY` and relay variables. |
+| `Could not get lock /var/lib/dpkg/lock-frontend` | Another package operation is running inside the VM. Provisioning now waits up to 180 seconds. If it times out, `vagrant ssh`, inspect `ps -fp <pid>`, wait or kill a stale apt process, then rerun provisioning. |
 | Tests fail on Windows | Run `ctest --test-dir build -C Release --output-on-failure -V`. |
 
 ## Security note

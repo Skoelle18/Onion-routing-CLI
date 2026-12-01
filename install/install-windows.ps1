@@ -90,15 +90,26 @@ function Get-VersionFromCommand {
 function Refresh-Path {
     $programFiles = [Environment]::GetEnvironmentVariable('ProgramFiles')
     $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
-    $gitBin = if ($programFiles) { Join-Path $programFiles 'Git\cmd' } else { $null }
-    $cmakeBin = if ($programFiles) { Join-Path $programFiles 'CMake\bin' } else { $null }
+    $localAppData = $env:LOCALAPPDATA
+    $gitBins = @()
+    $cmakeBins = @()
+    if ($programFiles) {
+        $gitBins += Join-Path $programFiles 'Git\cmd'
+        $gitBins += Join-Path $programFiles 'Git\bin'
+        $cmakeBins += Join-Path $programFiles 'CMake\bin'
+    }
+    if ($localAppData) {
+        $gitBins += Join-Path $localAppData 'Programs\Git\cmd'
+        $gitBins += Join-Path $localAppData 'Programs\Git\bin'
+        $cmakeBins += Join-Path $localAppData 'Programs\CMake\bin'
+    }
     $vsInstaller = if ($programFilesX86) { Join-Path $programFilesX86 'Microsoft Visual Studio\Installer' } else { $null }
     $candidates = @(
         $env:Path
         [Environment]::GetEnvironmentVariable('Path', 'Machine')
         [Environment]::GetEnvironmentVariable('Path', 'User')
-        $gitBin
-        $cmakeBin
+        $gitBins
+        $cmakeBins
         $vsInstaller
         $script:VcpkgRoot
     )
@@ -124,23 +135,89 @@ function Find-Executable {
     return $null
 }
 
-function Get-VisualStudioVersion {
+function Get-MajorVersion {
+    param([string]$Value)
+    $token = Get-VersionToken $Value
+    if (-not $token) { return $null }
+    return [int]($token.Split('.')[0])
+}
+
+function Get-CMakeGeneratorForMajor {
+    param([int]$Major)
+    switch ($Major) {
+        18 { return 'Visual Studio 18 2026' }
+        17 { return 'Visual Studio 17 2022' }
+        default { return $null }
+    }
+}
+
+function Invoke-VsWhere {
+    param(
+        [Parameter(Mandatory = $true)][string]$VsWhere,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [string]$Requirement
+    )
+    $arguments = @('-all', '-products', '*')
+    if ($Requirement) { $arguments += @('-requires', $Requirement) }
+    $arguments += @('-property', $Name)
+    try {
+        return @(& $VsWhere @arguments 2>$null |
+            ForEach-Object { "$_".Trim() } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    } catch {
+        return @()
+    }
+}
+
+function Get-VisualStudioInfo {
     $programFiles = [Environment]::GetEnvironmentVariable('ProgramFiles')
     $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
-    $locations = @(
-        (Join-Path $programFilesX86 'Microsoft Visual Studio\Installer\vswhere.exe'),
-        (Join-Path $programFiles 'Microsoft Visual Studio\Installer\vswhere.exe')
+    $locations = @()
+    if ($programFilesX86) {
+        $locations += Join-Path $programFilesX86 'Microsoft Visual Studio\Installer\vswhere.exe'
+    }
+    if ($programFiles) {
+        $locations += Join-Path $programFiles 'Microsoft Visual Studio\Installer\vswhere.exe'
+    }
+
+    # VCTools is the Build Tools workload. NativeDesktop is the full IDE
+    # "Desktop development with C++" workload. The component check catches
+    # installations where only the compiler package is present.
+    $requirements = @(
+        'Microsoft.VisualStudio.Workload.NativeDesktop',
+        'Microsoft.VisualStudio.Workload.VCTools',
+        'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
     )
+
     foreach ($vswhere in $locations) {
         if (-not $vswhere -or -not (Test-Path $vswhere)) { continue }
-        try {
-            $output = (& $vswhere -latest -products * `
-                -requires Microsoft.VisualStudio.Workload.VCTools `
-                -property installationVersion 2>&1 | Select-Object -First 1 | Out-String)
-            $version = Get-VersionToken $output
-            if ($version) { return $version }
-        } catch {
-            continue
+        foreach ($requirement in $requirements) {
+            $versions = @(Invoke-VsWhere -VsWhere $vswhere -Name installationVersion -Requirement $requirement)
+            $paths = @(Invoke-VsWhere -VsWhere $vswhere -Name installationPath -Requirement $requirement)
+            if ($versions.Count -eq 0 -or $paths.Count -eq 0) { continue }
+
+            $matches = @()
+            $count = [Math]::Min($versions.Count, $paths.Count)
+            for ($i = 0; $i -lt $count; $i++) {
+                $token = Get-VersionToken $versions[$i]
+                if (-not $token) { continue }
+                $major = Get-MajorVersion $token
+                $generator = Get-CMakeGeneratorForMajor -Major $major
+                if (-not $generator) { continue }
+                $matches += [pscustomobject]@{
+                    Version     = $token
+                    Major       = $major
+                    Path        = $paths[$i]
+                    Generator   = $generator
+                    Requirement = $requirement
+                }
+            }
+            if ($matches.Count -gt 0) {
+                return ($matches | Sort-Object -Property @{
+                    Expression = { [version](Normalize-Version $_.Version) }
+                    Descending = $true
+                } | Select-Object -First 1)
+            }
         }
     }
     return $null
@@ -217,8 +294,53 @@ Refresh-Path
 
 Write-Step "Check required build tools (install only if missing or too old)"
 
-$git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue
-$gitVersion = if ($git) { Get-VersionFromCommand $git.Source @('--version') } else { $null }
+$programFiles = [Environment]::GetEnvironmentVariable('ProgramFiles')
+$localAppData = $env:LOCALAPPDATA
+$gitCandidates = @()
+if ($programFiles) {
+    $gitCandidates += Join-Path $programFiles 'Git\cmd\git.exe'
+    $gitCandidates += Join-Path $programFiles 'Git\bin\git.exe'
+}
+if ($localAppData) {
+    $gitCandidates += Join-Path $localAppData 'Programs\Git\cmd\git.exe'
+    $gitCandidates += Join-Path $localAppData 'Programs\Git\bin\git.exe'
+}
+$cmakeCandidates = @()
+if ($programFiles) { $cmakeCandidates += Join-Path $programFiles 'CMake\bin\cmake.exe' }
+if ($localAppData) { $cmakeCandidates += Join-Path $localAppData 'Programs\CMake\bin\cmake.exe' }
+
+$vsInfo = Get-VisualStudioInfo
+if ($vsInfo -and $vsInfo.Major -ge 17 -and $vsInfo.Generator) {
+    Write-Info "Visual Studio: $($vsInfo.Version) ($($vsInfo.Generator)) with C++ tools (OK)"
+} else {
+    $reason = if ($vsInfo) {
+        "Visual Studio $($vsInfo.Version) is unsupported or has no C++ tools"
+    } else {
+        "Visual Studio 2022 or 2026 with C++ tools was not found"
+    }
+    if (Confirm-Install $reason 'Microsoft.VisualStudio.2022.BuildTools') {
+        Install-Winget -Id 'Microsoft.VisualStudio.2022.BuildTools' `
+            -Why "winget may be offline, or the VS installer needs elevation." `
+            -Fix "Install VS 2022 Build Tools with 'Desktop development with C++' from https://visualstudio.microsoft.com/downloads/." `
+            -ExtraArguments @(
+                '--override',
+                '--wait --quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended'
+            )
+    } else {
+        Write-Issue -Issue "Visual Studio C++ toolchain is required" -Why $reason `
+            -Fix "Install VS 2022/2026 with 'Desktop development with C++', or VS 2022 Build Tools with the VCTools workload, then rerun this script."
+    }
+}
+
+$vsInfo = Get-VisualStudioInfo
+if (-not $vsInfo -or $vsInfo.Major -lt 17 -or -not $vsInfo.Generator) {
+    Write-Issue -Issue "Visual Studio C++ workload is still missing" `
+        -Why "vswhere.exe did not report a compatible VS 2022 or VS 2026 installation after setup." `
+        -Fix "Run Visual Studio Installer, add 'Desktop development with C++', then rerun this script."
+}
+
+$git = Find-Executable -Name git -Candidates $gitCandidates
+$gitVersion = if ($git) { Get-VersionFromCommand $git @('--version') } else { $null }
 if ($gitVersion -and (Test-VersionAtLeast $gitVersion '2.0.0')) {
     Write-Info "Git: $gitVersion (OK)"
 } else {
@@ -231,64 +353,54 @@ if ($gitVersion -and (Test-VersionAtLeast $gitVersion '2.0.0')) {
         Write-Issue -Issue "Git is required" -Why $reason `
             -Fix "Install Git manually from https://git-scm.com/download/win, then rerun this script."
     }
+    Refresh-Path
+    $git = Find-Executable -Name git -Candidates $gitCandidates
+    $gitVersion = if ($git) { Get-VersionFromCommand $git @('--version') } else { $null }
+}
+if (-not $git -or -not $gitVersion) {
+    Write-Issue -Issue "git is still not on PATH" `
+        -Why "The installer could not find a usable git.exe after setup." `
+        -Fix "Reopen PowerShell and rerun this script."
 }
 
-$cmake = Get-Command cmake -CommandType Application -ErrorAction SilentlyContinue
-$cmakeVersion = if ($cmake) { Get-VersionFromCommand $cmake.Source @('--version') } else { $null }
-if ($cmakeVersion -and (Test-VersionAtLeast $cmakeVersion '3.16.0')) {
+$cmakeMinimum = if ($vsInfo.Major -eq 18) { '4.2.0' } else { '3.16.0' }
+$cmake = Find-Executable -Name cmake -Candidates $cmakeCandidates
+$cmakeVersion = if ($cmake) { Get-VersionFromCommand $cmake @('--version') } else { $null }
+if ($cmakeVersion -and (Test-VersionAtLeast $cmakeVersion $cmakeMinimum)) {
     Write-Info "CMake: $cmakeVersion (OK)"
 } else {
-    $reason = if ($cmakeVersion) { "CMake $cmakeVersion is older than required 3.16.0" } else { "CMake is not installed" }
+    $reason = if ($cmakeVersion) {
+        "CMake $cmakeVersion is older than required $cmakeMinimum"
+    } else {
+        "CMake is not installed"
+    }
     if (Confirm-Install $reason 'Kitware.CMake') {
         Install-Winget -Id 'Kitware.CMake' `
             -Why "winget may be offline or blocked by policy." `
-            -Fix "Run winget source reset --force, or install CMake from https://cmake.org/download/."
+            -Fix "Run winget source reset --force, or install CMake from https://cmake.org/download/." `
+            -ExtraArguments @('--force')
     } else {
         Write-Issue -Issue "CMake is required" -Why $reason `
-            -Fix "Install CMake manually from https://cmake.org/download/, then rerun this script."
+            -Fix "Install CMake $cmakeMinimum+ from https://cmake.org/download/, then rerun this script."
     }
+    Refresh-Path
+    $cmake = Find-Executable -Name cmake -Candidates $cmakeCandidates
+    $cmakeVersion = if ($cmake) { Get-VersionFromCommand $cmake @('--version') } else { $null }
 }
-
-$vsVersion = Get-VisualStudioVersion
-if ($vsVersion -and (Test-VersionAtLeast $vsVersion '17.0.0')) {
-    Write-Info "Visual Studio Build Tools: $vsVersion with C++ workload (OK)"
-} else {
-    $reason = if ($vsVersion) {
-        "Visual Studio Build Tools $vsVersion is older than required 17.0"
-    } else {
-        "Visual Studio 2022 Build Tools with the C++ workload were not found"
-    }
-    if (Confirm-Install $reason 'Microsoft.VisualStudio.2022.BuildTools') {
-        Install-Winget -Id 'Microsoft.VisualStudio.2022.BuildTools' `
-            -Why "winget may be offline, or the VS installer needs elevation." `
-            -Fix "Install VS 2022 Build Tools with 'Desktop development with C++' from https://visualstudio.microsoft.com/downloads/." `
-            -ExtraArguments @(
-                '--override',
-                '--wait --quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended'
-            )
-    } else {
-        Write-Issue -Issue "Visual Studio 2022 C++ toolchain is required" -Why $reason `
-            -Fix "Install VS 2022 Build Tools with 'Desktop development with C++', then rerun this script."
-    }
-}
-
-$git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue
-if (-not $git) {
-    Write-Issue -Issue "git is still not on PATH" `
-        -Why "The installer could not refresh PATH after installing Git." `
-        -Fix "Reopen Command Prompt and rerun this script."
-}
-$cmake = Get-Command cmake -CommandType Application -ErrorAction SilentlyContinue
 if (-not $cmake) {
     Write-Issue -Issue "cmake is still not on PATH" `
-        -Why "The installer could not refresh PATH after installing CMake." `
-        -Fix "Reopen Command Prompt and rerun this script."
+        -Why "The installer could not find a usable cmake.exe after setup." `
+        -Fix "Reopen PowerShell and rerun this script."
 }
-$vsVersion = Get-VisualStudioVersion
-if (-not $vsVersion -or -not (Test-VersionAtLeast $vsVersion '17.0.0')) {
-    Write-Issue -Issue "Visual Studio 2022 C++ workload is still missing" `
-        -Why "vswhere.exe did not report a compatible installation after setup." `
-        -Fix "Run Visual Studio Installer, add 'Desktop development with C++', then rerun this script."
+if (-not $cmakeVersion -or -not (Test-VersionAtLeast $cmakeVersion $cmakeMinimum)) {
+    $why = if ($vsInfo.Major -eq 18) {
+        "CMake 4.2+ is required for the 'Visual Studio 18 2026' generator."
+    } else {
+        "A supported CMake version is required to configure this project."
+    }
+    $issue = if ($cmakeVersion) { "CMake $cmakeVersion is too old" } else { "CMake is missing" }
+    Write-Issue -Issue $issue -Why $why `
+        -Fix "Install CMake $cmakeMinimum+ from https://cmake.org/download/ or run: winget upgrade Kitware.CMake"
 }
 
 Write-Step "Check vcpkg and required ports (install only if missing)"
@@ -350,10 +462,13 @@ if ($missingPorts.Count -eq 0) {
 
 Write-Step "Configure the project with MSVC and vcpkg"
 $toolchain = Join-Path $script:VcpkgRoot 'scripts\buildsystems\vcpkg.cmake'
-Invoke-Checked -Why "CMake could not find the Visual Studio 2022 generator or vcpkg toolchain." `
-    -Fix "Install VS 2022 Build Tools with the 'Desktop development with C++' workload, then rerun." `
+$generator = $vsInfo.Generator
+$ctest = Join-Path (Split-Path -Parent $cmake) 'ctest.exe'
+if (-not (Test-Path $ctest)) { $ctest = 'ctest' }
+Invoke-Checked -Why "CMake could not find the '$generator' generator or vcpkg toolchain." `
+    -Fix "Install $generator with the 'Desktop development with C++' workload and CMake $cmakeMinimum+, then rerun." `
     -Action {
-        cmake -S $Root -B $Build -G "Visual Studio 17 2022" -A x64 `
+        & $cmake -S $Root -B $Build -G $generator -A x64 `
             "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
             -DVCPKG_TARGET_TRIPLET=x64-windows `
             -DONION_BUILD_TESTS=ON
@@ -362,12 +477,12 @@ Invoke-Checked -Why "CMake could not find the Visual Studio 2022 generator or vc
 Write-Step "Build"
 Invoke-Checked -Why "Compilation failed." `
     -Fix "Read the compiler output above. Ensure the C++ workload and vcpkg OpenSSL are installed." `
-    -Action { cmake --build $Build --config Release --parallel }
+    -Action { & $cmake --build $Build --config Release --parallel }
 
 Write-Step "Run tests"
 Invoke-Checked -Why "At least one test failed." `
     -Fix "Run: ctest --test-dir build -C Release --output-on-failure -V to see details." `
-    -Action { ctest --test-dir $Build -C Release --output-on-failure }
+    -Action { & $ctest --test-dir $Build -C Release --output-on-failure }
 
 $binary = Join-Path $Build 'Release\onion.exe'
 if (-not (Test-Path $binary)) {
@@ -461,12 +576,26 @@ if ($SkipOptional -or $SkipVagrant) {
             $env:OVERLAY_HOSTNAME = $hostname
             $env:RELAY_PORT = $port
 
-            Invoke-Checked -Why "vagrant up failed. Common causes: bad auth key, VirtualBox driver, or no internet." `
-                -Fix "Run: vagrant up --debug. Check Tailscale login and VirtualBox installation." `
+            Invoke-Checked -Why "vagrant up failed. Common causes: VM owned by another user, bad auth key, VirtualBox driver, or no internet." `
+                -Fix "Run: vagrant up --debug. If the VM is owned by another user, run vagrant destroy -f and recreate it as this user." `
                 -Action { vagrant up }
+            $printRelayInfo = { vagrant ssh -c "sudo bash /vagrant/scripts/print-relay-info.sh" }
+            $global:LASTEXITCODE = 0
+            try {
+                & $printRelayInfo 2>&1 | Out-Null
+                $needsProvision = ($LASTEXITCODE -ne 0)
+            } catch {
+                $needsProvision = $true
+            }
+            if ($needsProvision) {
+                Write-Info "Relay info missing. Re-running provisioning with the supplied settings."
+                Invoke-Checked -Why "Provisioning did not finish, so the relay keypair was never generated." `
+                    -Fix "Check 'vagrant provision' output. If apt is locked, wait for the VM package operation to finish; if stale, run 'vagrant ssh', kill the listed apt PID, then rerun. Generate a fresh Tailscale key if Tailscale rejected it." `
+                    -Action { vagrant provision }
+            }
             Invoke-Checked -Why "Could not read relay information from the VM." `
                 -Fix "Run: vagrant ssh, then check /etc/onion/keys." `
-                -Action { vagrant ssh -c "bash /vagrant/scripts/print-relay-info.sh" }
+                -Action $printRelayInfo
         }
     } else {
         Write-Info "Skipped relay provisioning (non-interactive shell or Vagrant unavailable)."

@@ -4,12 +4,12 @@ set -euo pipefail
 
 PORT="${RELAY_PORT:-9001}"
 KEY_DIR="/etc/onion/keys"
-PRIVATE_KEY="$KEY_DIR/relay.pem"
 PUBLIC_KEY="$KEY_DIR/relay.pub.pem"
 ADDR_FILE="$KEY_DIR/advertise.addr"
 
-if [[ ! -f "$PRIVATE_KEY" || ! -f "$PUBLIC_KEY" ]]; then
-    echo "ERROR: relay keypair not found in $KEY_DIR" >&2
+# Only the public key is needed here. The private key stays readable by root only.
+if [[ ! -f "$PUBLIC_KEY" ]]; then
+    echo "ERROR: relay public key not found in $KEY_DIR" >&2
     exit 1
 fi
 

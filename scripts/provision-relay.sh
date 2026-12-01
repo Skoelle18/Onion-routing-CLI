@@ -9,10 +9,46 @@ OVERLAY_HOSTNAME="${OVERLAY_HOSTNAME:-${RELAY_NAME:-onion-relay}}"
 KEY_BITS="${KEY_BITS:-2048}"
 TS_AUTHKEY="${TS_AUTHKEY:-}"
 ADVERTISE_ADDR="${ADVERTISE_ADDR:-}"
+APT_LOCK_WAIT_SECONDS="${APT_LOCK_WAIT_SECONDS:-180}"
+
+apt_lock_holders() {
+    if command -v fuser >/dev/null 2>&1; then
+        fuser /var/lib/dpkg/lock-frontend 2>/dev/null || true
+    else
+        pgrep -f '(^|/)(apt-get|apt|dpkg|unattended-upgrade)( |$)' 2>/dev/null || true
+    fi
+}
+
+wait_for_apt_lock() {
+    local waited=0 holders
+    while :; do
+        holders="$(apt_lock_holders)"
+        [[ -z "$holders" ]] && return 0
+        if (( waited >= APT_LOCK_WAIT_SECONDS )); then
+            echo "ERROR: apt is still locked after ${APT_LOCK_WAIT_SECONDS}s by PID(s): $holders" >&2
+            echo "Inspect with: ps -fp $holders" >&2
+            echo "If stale: sudo kill $holders, then sudo dpkg --configure -a" >&2
+            return 1
+        fi
+        echo ">>> waiting for apt lock; holder PID(s): $holders"
+        sleep 5
+        waited=$((waited + 5))
+    done
+}
+
+apt_update() {
+    wait_for_apt_lock
+    apt_update
+}
+
+apt_install() {
+    wait_for_apt_lock
+    apt-get install -y -qq "$@" >/dev/null
+}
 
 echo ">>> installing build dependencies"
-apt-get update -qq
-apt-get install -y -qq ca-certificates curl gnupg g++ cmake libssl-dev pkg-config >/dev/null
+apt_update
+apt_install ca-certificates curl gnupg g++ cmake libssl-dev pkg-config
 
 if [[ "$OVERLAY" == "tailscale" ]]; then
     if [[ -z "$TS_AUTHKEY" ]]; then
@@ -24,8 +60,8 @@ if [[ "$OVERLAY" == "tailscale" ]]; then
         -o /usr/share/keyrings/tailscale-archive-keyring.gpg
     curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/jammy.tailscale-keyring.list \
         -o /etc/apt/sources.list.d/tailscale.list
-    apt-get update -qq
-    apt-get install -y -qq tailscale >/dev/null
+    apt_update
+    apt_install tailscale
 
     TS_FLAGS=""
     if [[ ! -c /dev/net/tun ]]; then
@@ -56,7 +92,7 @@ elif [[ "$OVERLAY" == "wireguard" ]]; then
     : "${WG_ENDPOINT:?WG_ENDPOINT is required for WireGuard (host:port)}"
 
     echo ">>> configuring WireGuard"
-    apt-get install -y -qq wireguard >/dev/null
+    apt_install wireguard
     install -d -m 0700 /etc/wireguard
     cat >/etc/wireguard/wg0.conf <<EOF
 [Interface]
@@ -98,7 +134,7 @@ cmake --build /opt/onion-build -j"$(nproc)"
 cmake --install /opt/onion-build --prefix /opt/onion
 
 echo ">>> generating relay keypair (private key stays in this VM)"
-install -d -m 0700 /etc/onion/keys
+install -d -m 0755 /etc/onion/keys
 /opt/onion/bin/onion keygen --out /etc/onion/keys --name relay --bits "$KEY_BITS" >/dev/null
 chmod 0600 /etc/onion/keys/relay.pem
 chmod 0644 /etc/onion/keys/relay.pub.pem
@@ -134,4 +170,4 @@ fi
 echo ">>> relay ready"
 echo "    overlay address: ${ADVERTISE_ADDR}:${RELAY_PORT}"
 echo "    public key:      /etc/onion/keys/relay.pub.pem"
-echo "    run on the host: vagrant ssh -c 'bash /vagrant/scripts/print-relay-info.sh'"
+echo "    run on the host: vagrant ssh -c 'sudo bash /vagrant/scripts/print-relay-info.sh'"

@@ -31,8 +31,8 @@ router configuration.
 
 - Linux host with `g++` (C++17), CMake 3.16+, OpenSSL development headers,
   GoogleTest (or internet access for CMake to fetch it), and `bash`;
-  **or** Windows 11 with Visual Studio 2022 Build Tools (C++ workload), CMake,
-  and vcpkg.
+  **or** Windows 11 with Visual Studio 2022/2026 Build Tools or full VS (C++
+  workload), CMake 3.16+ (4.2+ for VS 2026), and vcpkg.
 - VirtualBox and Vagrant on both laptops.
 - A Tailscale account and an auth key, **or** a small VPS with a public IP for
   the self-hosted WireGuard alternative.
@@ -269,7 +269,10 @@ vagrant up
 ## Vagrant relay provisioning
 
 The same Vagrantfile works on both laptops. Use different VM names and overlay
-hostnames on each machine.
+hostnames on each machine. Run `vagrant` and the installer as your normal user,
+not with `sudo`; a root-owned VM cannot be managed afterward. If you already
+created one, remove it once with `sudo vagrant destroy -f` and rerun as your
+normal user.
 
 On **Laptop B** (Relay 1):
 
@@ -277,7 +280,7 @@ On **Laptop B** (Relay 1):
 TS_AUTHKEY="$TS_AUTHKEY" \
 RELAY_NAME=relay-b1 OVERLAY_HOSTNAME=relay-b1 RELAY_PORT=9001 \
 vagrant up
-vagrant ssh -c 'bash /vagrant/scripts/print-relay-info.sh'
+vagrant ssh -c 'sudo bash /vagrant/scripts/print-relay-info.sh'
 ```
 
 On **Laptop A** (Relay 2):
@@ -286,7 +289,7 @@ On **Laptop A** (Relay 2):
 TS_AUTHKEY="$TS_AUTHKEY" \
 RELAY_NAME=relay-a2 OVERLAY_HOSTNAME=relay-a2 RELAY_PORT=9001 \
 vagrant up
-vagrant ssh -c 'bash /vagrant/scripts/print-relay-info.sh'
+vagrant ssh -c 'sudo bash /vagrant/scripts/print-relay-info.sh'
 ```
 
 On a **Windows 11** host, use PowerShell environment variables instead:
@@ -297,7 +300,7 @@ $env:RELAY_NAME = "relay-b1"
 $env:OVERLAY_HOSTNAME = "relay-b1"
 $env:RELAY_PORT = "9001"
 vagrant up
-vagrant ssh -c "bash /vagrant/scripts/print-relay-info.sh"
+vagrant ssh -c "sudo bash /vagrant/scripts/print-relay-info.sh"
 ```
 
 `vagrant up` installs build dependencies, copies the project into `/opt/onion-src`,

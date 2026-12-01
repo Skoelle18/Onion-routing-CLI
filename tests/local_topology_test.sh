@@ -6,6 +6,11 @@ set -euo pipefail
 BIN="${1:?usage: local_topology_test.sh <onion-binary> <workdir>}"
 WORK="${2:?usage: local_topology_test.sh <onion-binary> <workdir>}"
 
+# A previous run may have created root-owned files (for example if the
+# installer was run with sudo). Fall back to a private temp directory.
+if [[ -e "$WORK" && ! -w "$WORK" ]]; then
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/onion-local-topology.XXXXXX")"
+fi
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
@@ -17,6 +22,7 @@ cleanup() {
         done
         wait 2>/dev/null || true
     fi
+    rm -rf "$WORK"
 }
 trap cleanup EXIT
 

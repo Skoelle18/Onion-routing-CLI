@@ -5,6 +5,8 @@ build/
 *.pem
 *.key
 keys/
+!config/keys/
+!config/keys/*.pub.pem
 local-run/
 *.log
 .DS_Store

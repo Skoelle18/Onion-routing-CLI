@@ -5,8 +5,7 @@
 # - Installs only when a required tool is missing or too old.
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD="$ROOT/build"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STEP=0
 APT_INDEX_UPDATED=0
 FORCE_INSTALL="${FORCE_INSTALL:-0}"
@@ -21,11 +20,11 @@ info() { printf '    %s\n' "$1"; }
 
 fail() {
     local issue="$1" why="$2" fix="$3"
-    printf '\n----------------------------------------\n' >&2
+    printf '\n%s\n' '----------------------------------------' >&2
     printf 'ISSUE: %s\n' "$issue" >&2
     printf 'WHY:   %s\n' "$why" >&2
     printf 'FIX:   %s\n' "$fix" >&2
-    printf '----------------------------------------\n' >&2
+    printf '%s\n' '----------------------------------------' >&2
     exit 1
 }
 
@@ -36,6 +35,42 @@ run_or_fail() {
         fail "Command failed: $*" "$why" "$fix"
     fi
 }
+
+# Same as run_or_fail, but never expands the command in the error message.
+# Used for commands that receive secrets via environment variables.
+run_or_fail_labeled() {
+    local label="$1" why="$2" fix="$3"
+    shift 3
+    if ! "$@"; then
+        fail "Command failed: $label" "$why" "$fix"
+    fi
+}
+
+# Works whether this script lives in the project root or in install/.
+find_project_root() {
+    local dir="$1"
+    while :; do
+        if [[ -f "$dir/CMakeLists.txt" && -d "$dir/include/onion" ]]; then
+            printf '%s' "$dir"
+            return 0
+        fi
+        [[ "$dir" == "/" ]] && return 1
+        dir="$(dirname "$dir")"
+    done
+}
+
+if ! ROOT="$(find_project_root "$SCRIPT_DIR")"; then
+    fail "Project root not found" \
+        "The installer must be run from inside the project tree." \
+        "Put install-linux.sh in the project root or its install/ directory, then rerun."
+fi
+BUILD="$ROOT/build"
+
+if [[ "$EUID" -eq 0 ]]; then
+    fail "Installer started as root" \
+        "Running as root creates root-owned build files and a root-owned Vagrant VM that your normal user cannot manage." \
+        "Exit root and rerun: ./install/install-linux.sh. The script uses sudo only for package installs."
+fi
 
 version_ge() {
     local have="$1" need="$2"
@@ -295,6 +330,19 @@ fi
 
 step "Optional: provision a relay VM now"
 if [[ -t 0 ]] && command -v vagrant >/dev/null 2>&1; then
+    # Check VM ownership before prompting for a secret. A VM created with sudo
+    # cannot be managed by the normal user, and vagrant up will always fail.
+    vagrant_status="$(vagrant status 2>&1)"
+    if [[ "$vagrant_status" =~ created\ with\ a\ user\ that\ doesn.t\ match ||
+          "$vagrant_status" =~ UID\ used\ to\ create\ the\ VM ]]; then
+        vm_uid="$(printf '%s\n' "$vagrant_status" |
+            grep -oE 'UID used to create the VM was: [0-9]+' |
+            grep -oE '[0-9]+' | head -n1)"
+        fail "Vagrant VM was created by another user (UID ${vm_uid:-unknown})" \
+            "Vagrant is running as UID $(id -u). VirtualBox requires the same user that created the VM." \
+            "Run: sudo vagrant destroy -f, then rerun this installer as your normal user. Do not use sudo for vagrant up."
+    fi
+
     read -r -p "    Provision a relay VM? [y/N]: " provision
     if [[ "$provision" =~ ^[Yy] ]]; then
         read -r -s -p "    Tailscale auth key (hidden): " TS_AUTHKEY
@@ -302,6 +350,9 @@ if [[ -t 0 ]] && command -v vagrant >/dev/null 2>&1; then
         [[ -n "$TS_AUTHKEY" ]] || fail "Tailscale auth key is empty" \
             "Provisioning needs a key from https://login.tailscale.com/admin/settings/keys" \
             "Generate a key and rerun this step."
+        [[ "$TS_AUTHKEY" == tskey-* ]] || fail "Tailscale auth key has an unexpected format" \
+            "Tailscale auth keys normally begin with 'tskey-'." \
+            "Generate a new key at https://login.tailscale.com/admin/settings/keys and try again."
         read -r -p "    Relay VM name [relay-a1]: " RELAY_NAME
         RELAY_NAME="${RELAY_NAME:-relay-a1}"
         read -r -p "    Overlay hostname [$RELAY_NAME]: " OVERLAY_HOSTNAME
@@ -309,14 +360,25 @@ if [[ -t 0 ]] && command -v vagrant >/dev/null 2>&1; then
         read -r -p "    Relay port [9001]: " RELAY_PORT
         RELAY_PORT="${RELAY_PORT:-9001}"
 
-        run_or_fail "vagrant up failed." \
-            "Common causes: invalid TS_AUTHKEY, VirtualBox driver, or no internet in the VM. Run: vagrant up --debug" \
+        run_or_fail_labeled "vagrant up (Tailscale auth key hidden)" \
+            "Tailscale rejected the auth key, and vagrant up failed. The key may be revoked, expired, already used if it was one-use, or generated in a different tailnet. A root-owned VM can also cause this error." \
+            "Generate a fresh key at https://login.tailscale.com/admin/settings/keys and let this installer prompt for it. If the VM is root-owned, run: sudo vagrant destroy -f, then rerun as your normal user. Details: vagrant up --debug" \
             env TS_AUTHKEY="$TS_AUTHKEY" RELAY_NAME="$RELAY_NAME" \
                 OVERLAY_HOSTNAME="$OVERLAY_HOSTNAME" RELAY_PORT="$RELAY_PORT" \
                 vagrant up
-        run_or_fail "Could not read relay information from the VM." \
-            "SSH into the VM manually: vagrant ssh" \
-            vagrant ssh -c "bash /vagrant/scripts/print-relay-info.sh"
+        if ! vagrant ssh -c "sudo bash /vagrant/scripts/print-relay-info.sh" >/dev/null 2>&1; then
+            info "Relay info missing. Re-running provisioning with the supplied settings."
+            run_or_fail_labeled "vagrant provision (Tailscale auth key hidden)" \
+                "Provisioning did not finish, so the relay keypair was never generated." \
+                "Check 'vagrant provision' output. If apt is locked, wait for the VM package operation to finish; if stale, vagrant ssh and kill the listed apt PID, then rerun. Generate a fresh Tailscale key if Tailscale rejected it." \
+                env TS_AUTHKEY="$TS_AUTHKEY" RELAY_NAME="$RELAY_NAME" \
+                    OVERLAY_HOSTNAME="$OVERLAY_HOSTNAME" RELAY_PORT="$RELAY_PORT" \
+                    vagrant provision
+        fi
+        run_or_fail_labeled "vagrant ssh -c sudo bash /vagrant/scripts/print-relay-info.sh" \
+            "Could not read relay information from the VM." \
+            "SSH into the VM manually: vagrant ssh, then check /etc/onion/keys." \
+            vagrant ssh -c "sudo bash /vagrant/scripts/print-relay-info.sh"
     else
         info "Skipped. Run 'vagrant up' later with TS_AUTHKEY set."
     fi
