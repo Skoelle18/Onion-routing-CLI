@@ -117,7 +117,7 @@ public keys into `relays.conf`, and start `onion listen` yourself.
 | Vagrant says the VM was created by UID 0 | Do not run `vagrant` or the installer with `sudo`. Remove the root-owned VM once with `sudo vagrant destroy -f`, then rerun as your normal user. |
 | Tailscale IP missing | Run `tailscale up` on Linux or sign in via the system tray on Windows, then `tailscale ip -4` / `tailscale.exe ip -4`. |
 | Tailscale says `invalid key` | The key was revoked, expired, already used if one-use, or generated in another tailnet. Generate a fresh key and rerun provisioning. |
-| `vagrant up` fails | Run `vagrant up --debug`; check auth key, VirtualBox, and internet access. |
+| `vagrant up` fails | Read the `default:` output above first; it names the actual failed step. Then run `vagrant up --debug` and check apt/package access, Tailscale auth key, VirtualBox, and internet access. |
 | `relay public key not found` | The VM was up but had not finished provisioning. The installer re-runs `vagrant provision` automatically; if it persists, run it manually with the same `TS_AUTHKEY` and relay variables. |
 | `Could not get lock /var/lib/dpkg/lock-frontend` | Another package operation is running inside the VM. Provisioning now waits up to 180 seconds. If it times out, `vagrant ssh`, inspect `ps -fp <pid>`, wait or kill a stale apt process, then rerun provisioning. |
 | Tests fail on Windows | Run `ctest --test-dir build -C Release --output-on-failure -V`. |

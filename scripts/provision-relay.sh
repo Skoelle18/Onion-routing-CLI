@@ -38,7 +38,7 @@ wait_for_apt_lock() {
 
 apt_update() {
     wait_for_apt_lock
-    apt_update
+    apt-get update -qq
 }
 
 apt_install() {

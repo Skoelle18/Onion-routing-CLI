@@ -361,8 +361,8 @@ if [[ -t 0 ]] && command -v vagrant >/dev/null 2>&1; then
         RELAY_PORT="${RELAY_PORT:-9001}"
 
         run_or_fail_labeled "vagrant up (Tailscale auth key hidden)" \
-            "Tailscale rejected the auth key, and vagrant up failed. The key may be revoked, expired, already used if it was one-use, or generated in a different tailnet. A root-owned VM can also cause this error." \
-            "Generate a fresh key at https://login.tailscale.com/admin/settings/keys and let this installer prompt for it. If the VM is root-owned, run: sudo vagrant destroy -f, then rerun as your normal user. Details: vagrant up --debug" \
+            "Vagrant could not start or provision the relay VM. The 'default:' output above shows the real failure; common causes are apt/package errors, Tailscale auth rejection, or a VM created by another user." \
+            "Read the 'default:' output above. If apt is locked, wait for the VM package operation or kill a stale apt PID; if Tailscale rejected the key, generate a fresh one at https://login.tailscale.com/admin/settings/keys; if the VM is owned by another user, run: sudo vagrant destroy -f, then rerun as your normal user. Details: vagrant up --debug" \
             env TS_AUTHKEY="$TS_AUTHKEY" RELAY_NAME="$RELAY_NAME" \
                 OVERLAY_HOSTNAME="$OVERLAY_HOSTNAME" RELAY_PORT="$RELAY_PORT" \
                 vagrant up
