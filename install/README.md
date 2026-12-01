@@ -111,6 +111,8 @@ public keys into `relays.conf`, and start `onion listen` yourself.
 | Symptom | Fix |
 | --- | --- |
 | `winget` not found | Install App Installer from the Microsoft Store. |
+| Git/CMake reported missing but `git --version` works | Open a fresh Administrator PowerShell. The installer now checks `Microsoft\WinGet\Links` and common install paths even when the current session has a stale `PATH`. |
+| winget says “No available upgrade found” | That means the package is already installed and current. The installer continues and rechecks the tool; rerun in a fresh PowerShell if detection still fails. |
 | Visual Studio generator error | Install VS 2022 or VS 2026 with “Desktop development with C++”. VS 18 requires CMake 4.2+. If Git/CMake appear missing right after install, open a fresh Administrator PowerShell because `winget` PATH changes do not affect the current session. |
 | OpenSSL not found in CMake | Run `%USERPROFILE%\vcpkg\vcpkg.exe install openssl:x64-windows gtest:x64-windows`. |
 | `vboxdrv` not loading on Linux | Reboot, load `vboxdrv`, or sign VirtualBox kernel modules for Secure Boot. |

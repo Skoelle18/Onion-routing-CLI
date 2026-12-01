@@ -11,6 +11,7 @@ $Build = Join-Path $Root 'build'
 $Step = 0
 
 $script:VcpkgRoot = if ($env:VCPKG_ROOT) { $env:VCPKG_ROOT } else { Join-Path $env:USERPROFILE 'vcpkg' }
+$script:WingetLinks = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links' } else { $null }
 
 function Write-Step {
     param([string]$Message)
@@ -98,10 +99,18 @@ function Refresh-Path {
         $gitBins += Join-Path $programFiles 'Git\bin'
         $cmakeBins += Join-Path $programFiles 'CMake\bin'
     }
+    if ($programFilesX86) {
+        $gitBins += Join-Path $programFilesX86 'Git\cmd'
+        $gitBins += Join-Path $programFilesX86 'Git\bin'
+    }
     if ($localAppData) {
         $gitBins += Join-Path $localAppData 'Programs\Git\cmd'
         $gitBins += Join-Path $localAppData 'Programs\Git\bin'
         $cmakeBins += Join-Path $localAppData 'Programs\CMake\bin'
+    }
+    if ($script:WingetLinks) {
+        $gitBins += $script:WingetLinks
+        $cmakeBins += $script:WingetLinks
     }
     $vsInstaller = if ($programFilesX86) { Join-Path $programFilesX86 'Microsoft Visual Studio\Installer' } else { $null }
     $candidates = @(
@@ -120,6 +129,14 @@ function Refresh-Path {
             $_ -notmatch '^"?[A-Za-z]:\\Windows\\System32\\WindowsPowerShell'
         } | Select-Object -Unique
     $env:Path = ($entries -join ';')
+    try {
+        $discovery = [System.Management.Automation.Internal.CommandDiscovery]
+        $clearCache = $discovery.GetMethod(
+            'ClearCache', [System.Reflection.BindingFlags]'Static, NonPublic')
+        if ($clearCache) { $clearCache.Invoke($null, @()) | Out-Null }
+    } catch {
+        # Command cache clearing is not available in every PowerShell host.
+    }
 }
 
 function Find-Executable {
@@ -249,11 +266,17 @@ function Confirm-OptionalInstall {
 }
 
 function Assert-Winget {
-    if (-not (Get-Command winget -CommandType Application -ErrorAction SilentlyContinue)) {
+    $candidates = @()
+    if ($env:LOCALAPPDATA) {
+        $candidates += Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+    }
+    $wingetExe = Find-Executable -Name winget -Candidates $candidates
+    if (-not $wingetExe) {
         Write-Issue -Issue "'winget' is not on PATH" `
             -Why "winget is needed to install missing or outdated tools." `
             -Fix "Install App Installer from the Microsoft Store, then rerun this script."
     }
+    return $wingetExe
 }
 
 function Install-Winget {
@@ -263,13 +286,19 @@ function Install-Winget {
         [string]$Fix,
         [string[]]$ExtraArguments = @()
     )
-    Assert-Winget
+    $wingetExe = Assert-Winget
     Invoke-Checked -Why $Why -Fix $Fix -Action {
         $wingetArgs = @(
             'install', '--id', $Id, '--exact',
             '--accept-source-agreements', '--accept-package-agreements'
         ) + $ExtraArguments
-        & winget @wingetArgs
+        & $wingetExe @wingetArgs
+        # winget returns this when the package is already installed and there
+        # is no newer version. The caller rechecks the tool after setup.
+        if ($LASTEXITCODE -eq -1978335189) {
+            Write-Info "winget reports '$Id' is already installed and up to date."
+            $global:LASTEXITCODE = 0
+        }
     }
     Refresh-Path
 }
@@ -295,19 +324,26 @@ Refresh-Path
 Write-Step "Check required build tools (install only if missing or too old)"
 
 $programFiles = [Environment]::GetEnvironmentVariable('ProgramFiles')
+$programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
 $localAppData = $env:LOCALAPPDATA
 $gitCandidates = @()
 if ($programFiles) {
     $gitCandidates += Join-Path $programFiles 'Git\cmd\git.exe'
     $gitCandidates += Join-Path $programFiles 'Git\bin\git.exe'
 }
+if ($programFilesX86) {
+    $gitCandidates += Join-Path $programFilesX86 'Git\cmd\git.exe'
+    $gitCandidates += Join-Path $programFilesX86 'Git\bin\git.exe'
+}
 if ($localAppData) {
     $gitCandidates += Join-Path $localAppData 'Programs\Git\cmd\git.exe'
     $gitCandidates += Join-Path $localAppData 'Programs\Git\bin\git.exe'
 }
+if ($script:WingetLinks) { $gitCandidates += Join-Path $script:WingetLinks 'git.exe' }
 $cmakeCandidates = @()
 if ($programFiles) { $cmakeCandidates += Join-Path $programFiles 'CMake\bin\cmake.exe' }
 if ($localAppData) { $cmakeCandidates += Join-Path $localAppData 'Programs\CMake\bin\cmake.exe' }
+if ($script:WingetLinks) { $cmakeCandidates += Join-Path $script:WingetLinks 'cmake.exe' }
 
 $vsInfo = Get-VisualStudioInfo
 if ($vsInfo -and $vsInfo.Major -ge 17 -and $vsInfo.Generator) {
